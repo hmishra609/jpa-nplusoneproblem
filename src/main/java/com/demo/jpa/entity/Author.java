@@ -2,6 +2,9 @@ package com.demo.jpa.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.Cache;
+import org.hibernate.annotations.CacheConcurrencyStrategy;
+import org.hibernate.annotations.BatchSize;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -19,6 +22,8 @@ import java.util.List;
  */
 @Entity
 @Table(name = "authors")
+@Cacheable                                          // JPA standard: marks entity as cacheable
+@Cache(usage = CacheConcurrencyStrategy.READ_WRITE)  // Hibernate: defines cache strategy
 @Getter
 @Setter
 @NoArgsConstructor
@@ -35,7 +40,23 @@ public class Author {
     private String email;
 
     // DEFAULT fetch type for @OneToMany is LAZY
+    //
+    // @BatchSize(size = 5) — SOLUTION 3 for N+1!
+    // Instead of N individual queries (one per author), Hibernate batches them:
+    //   Without @BatchSize: SELECT * FROM books WHERE author_id = 1
+    //                       SELECT * FROM books WHERE author_id = 2
+    //                       SELECT * FROM books WHERE author_id = 3
+    //                       SELECT * FROM books WHERE author_id = 4
+    //                       SELECT * FROM books WHERE author_id = 5
+    //                       (5 queries for 5 authors)
+    //
+    //   With @BatchSize(5): SELECT * FROM books WHERE author_id IN (1, 2, 3, 4, 5)
+    //                       (1 query for up to 5 authors!)
+    //
+    // Total queries = 1 (authors) + ceil(N / batchSize) (books)
+    // With 5 authors and batchSize=5 → 1 + 1 = 2 queries total!
     @OneToMany(mappedBy = "author", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+    @BatchSize(size = 5)
     @Builder.Default
     private List<Book> books = new ArrayList<>();
 

@@ -305,7 +305,137 @@ public class DemoController {
     }
 
     // =====================================================================
-    // 6. OVERVIEW — Lists all demo endpoints
+    // 6. SOLUTION: @EntityGraph
+    // =====================================================================
+
+    /**
+     * GET /api/demo/entity-graph
+     *
+     * @EntityGraph is a DECLARATIVE way to solve N+1.
+     * Instead of writing JPQL with JOIN FETCH, you annotate the repository method
+     * with @EntityGraph(attributePaths = {"books"}).
+     *
+     * Spring generates a LEFT JOIN query automatically.
+     *
+     * Difference from JOIN FETCH:
+     *   - JOIN FETCH (INNER JOIN): Authors with 0 books are EXCLUDED
+     *   - @EntityGraph (LEFT JOIN): Authors with 0 books are INCLUDED
+     */
+    @GetMapping("/entity-graph")
+    public ResponseEntity<Map<String, Object>> demonstrateEntityGraph() {
+        log.info("========== @EntityGraph (N+1 SOLUTION) ==========");
+        log.info("Fetching all authors WITH books using @EntityGraph...");
+
+        // Single query with LEFT JOIN
+        List<Author> authors = authorRepository.findAllWithBooksEntityGraph();
+
+        List<AuthorDTO> result = authors.stream().map(author -> {
+            AuthorDTO dto = new AuthorDTO();
+            dto.id = author.getId();
+            dto.name = author.getName();
+            dto.email = author.getEmail();
+            dto.books = author.getBooks().stream().map(book -> {
+                AuthorDTO.BookDTO bookDTO = new AuthorDTO.BookDTO();
+                bookDTO.id = book.getId();
+                bookDTO.title = book.getTitle();
+                bookDTO.isbn = book.getIsbn();
+                bookDTO.price = book.getPrice();
+                return bookDTO;
+            }).toList();
+            return dto;
+        }).toList();
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("scenario", "@EntityGraph (N+1 Solution)");
+        response.put("explanation",
+                "Only 1 query with LEFT JOIN! Similar to JOIN FETCH but declarative. " +
+                        "You just add @EntityGraph(attributePaths = {\"books\"}) to the repository method. " +
+                        "Unlike JOIN FETCH (INNER JOIN), this uses LEFT JOIN so authors with 0 books are included.");
+        response.put("totalQueries", 1);
+        response.put("vsJoinFetch", Map.of(
+                "JOIN_FETCH", "INNER JOIN — excludes parents with no children",
+                "EntityGraph", "LEFT JOIN — includes parents with no children"
+        ));
+        response.put("data", result);
+
+        return ResponseEntity.ok(response);
+    }
+
+    // =====================================================================
+    // 7. SOLUTION: @BatchSize
+    // =====================================================================
+
+    /**
+     * GET /api/demo/batch-size
+     *
+     * @BatchSize doesn't eliminate N+1 completely, but REDUCES it dramatically.
+     *
+     * Without @BatchSize (N+1):
+     *   SELECT * FROM books WHERE author_id = 1
+     *   SELECT * FROM books WHERE author_id = 2
+     *   SELECT * FROM books WHERE author_id = 3
+     *   SELECT * FROM books WHERE author_id = 4
+     *   SELECT * FROM books WHERE author_id = 5
+     *   → 5 queries
+     *
+     * With @BatchSize(size = 5):
+     *   SELECT * FROM books WHERE author_id IN (1, 2, 3, 4, 5)
+     *   → 1 query!
+     *
+     * Total = 1 (authors) + ceil(N / batchSize) (books)
+     * With 5 authors and batchSize=5 → 1 + 1 = 2 queries total.
+     */
+    @GetMapping("/batch-size")
+    public ResponseEntity<Map<String, Object>> demonstrateBatchSize() {
+        log.info("========== @BatchSize (N+1 REDUCTION) ==========");
+        log.info("Fetching all authors — @BatchSize(5) is on the books collection.");
+        log.info("When we access books, Hibernate will batch the queries using IN clause.");
+
+        // Query 1: SELECT * FROM authors
+        List<Author> authors = authorRepository.findAll();
+
+        log.info("Found {} authors. Now accessing books (will use batched IN query)...", authors.size());
+
+        // When we access the first author's books, Hibernate loads books
+        // for up to 5 authors in a SINGLE query using WHERE author_id IN (1,2,3,4,5)
+        List<AuthorDTO> result = authors.stream().map(author -> {
+            AuthorDTO dto = new AuthorDTO();
+            dto.id = author.getId();
+            dto.name = author.getName();
+            dto.email = author.getEmail();
+
+            dto.books = author.getBooks().stream().map(book -> {
+                AuthorDTO.BookDTO bookDTO = new AuthorDTO.BookDTO();
+                bookDTO.id = book.getId();
+                bookDTO.title = book.getTitle();
+                bookDTO.isbn = book.getIsbn();
+                bookDTO.price = book.getPrice();
+                return bookDTO;
+            }).toList();
+
+            return dto;
+        }).toList();
+
+        int batchSize = 5;
+        int batchQueries = (int) Math.ceil((double) authors.size() / batchSize);
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("scenario", "@BatchSize (N+1 Reduction)");
+        response.put("explanation",
+                "Instead of " + authors.size() + " individual queries, @BatchSize(5) batches them " +
+                        "using IN clause. Total = 1 (authors) + " + batchQueries +
+                        " (batched books) = " + (1 + batchQueries) + " queries. " +
+                        "Compare with N+1 which would be " + (1 + authors.size()) + " queries!");
+        response.put("totalQueries", 1 + batchQueries);
+        response.put("withoutBatchSize", 1 + authors.size());
+        response.put("reduction", (authors.size() - batchQueries) + " fewer queries");
+        response.put("data", result);
+
+        return ResponseEntity.ok(response);
+    }
+
+    // =====================================================================
+    // 8. OVERVIEW — Lists all demo endpoints
     // =====================================================================
 
     @GetMapping
@@ -314,21 +444,28 @@ public class DemoController {
         response.put("project", "JPA N+1, Lazy & Eager Loading Demo");
         response.put("tip", "Watch the console/terminal SQL logs when hitting each endpoint!");
 
-        Map<String, String> endpoints = new LinkedHashMap<>();
-        endpoints.put("GET /api/demo/n-plus-one",
+        Map<String, String> problems = new LinkedHashMap<>();
+        problems.put("GET /api/demo/n-plus-one",
                 "🐛 N+1 Problem: 1 + N queries (LAZY loading + accessing children)");
-        endpoints.put("GET /api/demo/join-fetch",
-                "✅ JOIN FETCH: Solves N+1 with a single query");
-        endpoints.put("GET /api/demo/lazy-loading",
-                "💤 Lazy Loading: Books NOT loaded until accessed");
-        endpoints.put("GET /api/demo/eager-loading",
-                "⚡ Eager Loading: Employees loaded immediately with Department");
-        endpoints.put("GET /api/demo/eager-many-to-one",
+        problems.put("GET /api/demo/lazy-loading",
+                "💤 Lazy Loading: Books NOT loaded until accessed (1 query)");
+        problems.put("GET /api/demo/eager-loading",
+                "⚡ Eager Loading: Still N+1! Just fires immediately instead of on access");
+        problems.put("GET /api/demo/eager-many-to-one",
                 "⚡ Eager @ManyToOne: Author loaded immediately with each Book");
-        endpoints.put("H2 Console: /h2-console",
-                "JDBC URL: jdbc:h2:mem:jpa_demo, User: sa, Password: (empty)");
 
-        response.put("endpoints", endpoints);
+        Map<String, String> solutions = new LinkedHashMap<>();
+        solutions.put("GET /api/demo/join-fetch",
+                "✅ Solution 1 — JOIN FETCH: Single JPQL query with INNER JOIN");
+        solutions.put("GET /api/demo/entity-graph",
+                "✅ Solution 2 — @EntityGraph: Declarative LEFT JOIN (no JPQL needed)");
+        solutions.put("GET /api/demo/batch-size",
+                "✅ Solution 3 — @BatchSize: Reduces N+1 using IN clause batching");
+
+        response.put("problems", problems);
+        response.put("solutions", solutions);
+        response.put("h2Console", "http://localhost:8080/h2-console (JDBC URL: jdbc:h2:mem:jpa_demo, User: sa)");
         return ResponseEntity.ok(response);
     }
 }
+
